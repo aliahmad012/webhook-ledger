@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Webhook Ledger · Stripe webhook inspector</title>
+<style>
+  *{box-sizing:border-box;margin:0}
+  body{font:14px/1.5 -apple-system,BlinkMacSystemFont,"Inter","Segoe UI",Helvetica,Arial,sans-serif;background:#0a0a0a;color:#f4f4f2}
+  header{padding:28px 40px;border-bottom:1px solid #262626;display:flex;align-items:center;gap:16px;flex-wrap:wrap}
+  h1{font-size:22px;letter-spacing:-.3px}
+  h1 em{font-family:Georgia,serif;font-weight:400}
+  .mode{font-size:11px;letter-spacing:1.5px;text-transform:uppercase;border:1px solid #404040;padding:4px 10px;border-radius:99px;color:#a3a3a3}
+  .sp{flex:1}
+  button{font:inherit;border:1px solid #f4f4f2;background:#f4f4f2;color:#0a0a0a;padding:8px 16px;border-radius:8px;cursor:pointer;font-weight:600}
+  button.ghost{background:transparent;color:#f4f4f2;border-color:#404040}
+  main{padding:28px 40px;display:grid;gap:24px}
+  .stats{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
+  .stat{border:1px solid #262626;border-radius:12px;padding:16px 18px;cursor:pointer}
+  .stat.on{border-color:#f4f4f2}
+  .stat small{color:#a3a3a3;font-size:11px;letter-spacing:1.2px;text-transform:uppercase}
+  .stat b{display:block;font-size:30px;margin-top:4px}
+  .wrap{display:grid;grid-template-columns:1.2fr 1fr;gap:16px;min-height:420px}
+  table{width:100%;border-collapse:collapse}
+  .panel{border:1px solid #262626;border-radius:12px;overflow:auto;max-height:70vh}
+  th,td{text-align:left;padding:10px 14px;border-bottom:1px solid #1c1c1c;white-space:nowrap}
+  th{position:sticky;top:0;background:#111;font-size:11px;letter-spacing:1.2px;text-transform:uppercase;color:#a3a3a3}
+  tr.row{cursor:pointer} tr.row:hover,tr.sel{background:#171717}
+  .pill{font-size:11px;padding:2px 8px;border-radius:99px;border:1px solid}
+  .processed{border-color:#525252;color:#d4d4d4}
+  .duplicate{background:#f4f4f2;color:#0a0a0a;border-color:#f4f4f2}
+  .out_of_order{border-style:dashed;border-color:#f4f4f2;color:#f4f4f2}
+  pre{padding:16px;font:12px/1.5 ui-monospace,Menlo,monospace;color:#d4d4d4;white-space:pre-wrap;word-break:break-all}
+  .note{padding:14px 16px;border-bottom:1px solid #262626;color:#a3a3a3}
+  select{font:inherit;background:#0a0a0a;color:#f4f4f2;border:1px solid #404040;border-radius:8px;padding:7px 10px}
+  .empty{padding:60px;text-align:center;color:#737373}
+  footer{padding:0 40px 32px;color:#737373;font-size:12px}
+  code{font-family:ui-monospace,Menlo,monospace;color:#d4d4d4}
+  @media(max-width:900px){.wrap{grid-template-columns:1fr}.stats{grid-template-columns:repeat(2,1fr)}header,main{padding:20px}}
+</style>
+</head>
+<body>
+<header>
+  <h1>Webhook <em>Ledger</em></h1>
+  <span class="mode" id="mode">…</span>
+  <span class="sp"></span>
+  <select id="type"><option value="">All event types</option></select>
+  <button class="ghost" id="reset">Clear</button>
+  <button id="sample">Send sample events</button>
+</header>
+<main>
+  <div class="stats">
+    <div class="stat" data-s=""><small>All deliveries</small><b id="c-all">0</b></div>
+    <div class="stat" data-s="processed"><small>Processed</small><b id="c-processed">0</b></div>
+    <div class="stat" data-s="duplicate"><small>Duplicates skipped</small><b id="c-duplicate">0</b></div>
+    <div class="stat" data-s="out_of_order"><small>Out of order</small><b id="c-out_of_order">0</b></div>
+  </div>
+  <div class="wrap">
+    <div class="panel"><table><thead><tr><th>Received</th><th>Type</th><th>Status</th><th>Event id</th></tr></thead><tbody id="rows"></tbody></table><div class="empty" id="empty">No deliveries yet. Click <b>Send sample events</b>, or point a Stripe webhook at <code>/webhooks/stripe</code>.</div></div>
+    <div class="panel"><div class="note" id="note">Select an event to inspect its payload.</div><pre id="json"></pre></div>
+  </div>
+</main>
+<footer>Endpoint: <code id="ep"></code> · Duplicate deliveries return 200 so Stripe stops retrying, but are never applied twice.</footer>
+<script>
+let status = '', type = '', data = null, selected = null;
+const $ = id => document.getElementById(id);
+$('ep').textContent = location.origin + '/webhooks/stripe';
+const label = s => s.replace(/_/g, ' ');
+async function refresh() {
+  const q = new URLSearchParams({ ...(status && { status }), ...(type && { type }) });
+  data = await (await fetch('/api/events?' + q)).json();
+  $('mode').textContent = data.verified ? 'Signature verification on' : 'Demo mode · unsigned';
+  $('c-all').textContent = data.total;
+  for (const k of ['processed', 'duplicate', 'out_of_order']) $('c-' + k).textContent = data.counts[k] || 0;
+  document.querySelectorAll('.stat').forEach(e => e.classList.toggle('on', e.dataset.s === status));
+  const sel = $('type'), cur = sel.value;
+  sel.innerHTML = '<option value="">All event types</option>' + data.types.map(t => `<option>${t}</option>`).join('');
+  sel.value = cur;
+  $('empty').style.display = data.rows.length ? 'none' : 'block';
+  $('rows').innerHTML = data.rows.map((r, i) => `<tr class="row ${selected === r.receivedAt + r.id ? 'sel' : ''}" data-i="${i}">
+    <td>${new Date(r.receivedAt).toLocaleTimeString()}</td><td>${r.type}</td>
+    <td><span class="pill ${r.status}">${label(r.status)}</span></td><td><code>${r.id.slice(0, 18)}…</code></td></tr>`).join('');
+}
+$('rows').onclick = e => {
+  const tr = e.target.closest('tr'); if (!tr) return;
+  const r = data.rows[tr.dataset.i]; selected = r.receivedAt + r.id;
+  $('note').textContent = `${label(r.status).toUpperCase()} · ${r.source}${r.note ? ' · ' + r.note : ''}`;
+  $('json').textContent = JSON.stringify(r.payload, null, 2);
+  refresh();
+};
+document.querySelectorAll('.stat').forEach(e => e.onclick = () => { status = e.dataset.s; refresh(); });
+$('type').onchange = e => { type = e.target.value; refresh(); };
+$('sample').onclick = async () => { await fetch('/api/sample', { method: 'POST' }); refresh(); };
+$('reset').onclick = async () => { await fetch('/api/reset', { method: 'POST' }); selected = null; $('json').textContent = ''; $('note').textContent = 'Select an event to inspect its payload.'; refresh(); };
+refresh(); setInterval(refresh, 4000);
+</script>
+</body>
+</html>
